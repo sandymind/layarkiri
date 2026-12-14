@@ -25,6 +25,7 @@ Requires Windows 10 or 11 (uses the .NET Framework 4 that ships with Windows).
 - Uninstall from **Settings → Apps** (LayarKiri).
 
 ## Limitations
+- The taskbar contents (Start, search, app icons, clock) shift away from a covered left or right side. This works with the Windows 10 taskbar at the bottom or top; the Windows 11 taskbar and vertical taskbars are not shifted.
 - Apps in true fullscreen (games, fullscreen video, slideshows) still use the whole screen, including the damaged part.
 - If the lines stay visible even on a black area, those pixels are broken in hardware and no software can hide them.
 

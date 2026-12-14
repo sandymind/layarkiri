@@ -23,13 +23,13 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Sandy Mind")]
 [assembly: AssemblyProduct("LayarKiri")]
 [assembly: AssemblyCopyright("© 2026 Sandy Mind")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 static class Info
 {
     public const string App = "LayarKiri";
-    public const string Version = "1.0.0";
+    public const string Version = "1.1.0";
     public const string Repo = "https://github.com/sandymind/layarkiri/";
     public const string ReleasesApi = "https://api.github.com/repos/sandymind/layarkiri/releases/latest";
     public const string Website = "http://sandymind.my.id/";
@@ -499,6 +499,136 @@ class Bar : Form
     }
 }
 
+// ---------------------------------------------------------------- isi taskbar ikut bergeser
+// Explorer tidak mengizinkan Shell_TrayWnd dipersempit, tapi tombol di dalamnya (Start, search, task view,
+// deretan ikon aplikasi, area jam/tray) bisa dipindah. Explorer kadang menyusun ulang tombol-tombol itu,
+// jadi setiap kali posisinya berubah (WinEvent LOCATIONCHANGE) kita geser lagi. Hanya untuk taskbar
+// horizontal ala Windows 10; taskbar Windows 11 tidak punya jendela anak ini, jadi dilewati.
+class TaskbarShifter
+{
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
+    delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr h);
+    const uint GW_CHILD = 5, GW_HWNDNEXT = 2, EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+    const uint SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200;
+
+    readonly Control invoker;
+    readonly WinEventProc proc;
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1000 };
+    IntPtr hook, hookedTray;
+    int L, R;
+    bool active, pending;
+
+    public TaskbarShifter(Control invoker)
+    {
+        this.invoker = invoker;
+        proc = OnEvent;
+        timer.Tick += delegate { Apply(); };
+    }
+
+    public void Update(int left, int right, bool on)
+    {
+        L = on ? Math.Max(0, left) : 0;
+        R = on ? Math.Max(0, right) : 0;
+        active = L > 0 || R > 0;
+        Apply(); // dengan L=R=0 ini sekaligus mengembalikan susunan normal
+        if (active) timer.Start(); else { timer.Stop(); Unhook(); }
+    }
+
+    void Unhook()
+    {
+        if (hook != IntPtr.Zero) { UnhookWinEvent(hook); hook = IntPtr.Zero; hookedTray = IntPtr.Zero; }
+    }
+
+    void OnEvent(IntPtr h, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+    {
+        if (idObject != 0 || pending || hookedTray == IntPtr.Zero) return;
+        if (hwnd != hookedTray && GetParent(hwnd) != hookedTray) return;
+        pending = true;
+        invoker.BeginInvoke((MethodInvoker)delegate { pending = false; Apply(); });
+    }
+
+    static string Cls(IntPtr h)
+    {
+        var sb = new System.Text.StringBuilder(64);
+        GetClassName(h, sb, 64);
+        return sb.ToString();
+    }
+
+    void Apply()
+    {
+        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        if (tray == IntPtr.Zero) return;
+        if (active && tray != hookedTray)
+        {
+            Unhook();
+            uint pid;
+            GetWindowThreadProcessId(tray, out pid);
+            hook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, proc, pid, 0, 0);
+            hookedTray = tray;
+        }
+        RECT tr;
+        GetWindowRect(tray, out tr);
+        int W = tr.right - tr.left, H = tr.bottom - tr.top;
+        if (W <= 0 || H >= W) return; // taskbar vertikal: tidak didukung
+
+        IntPtr rebar = IntPtr.Zero, notify = IntPtr.Zero;
+        var group = new List<KeyValuePair<IntPtr, RECT>>();
+        for (IntPtr c = GetWindow(tray, GW_CHILD); c != IntPtr.Zero; c = GetWindow(c, GW_HWNDNEXT))
+        {
+            if (!IsWindowVisible(c)) continue;
+            RECT r;
+            GetWindowRect(c, out r);
+            if (r.right - r.left <= 0) continue;
+            string cls = Cls(c);
+            if (cls == "ReBarWindow32") rebar = c;
+            else if (cls == "TrayNotifyWnd") notify = c;
+            else group.Add(new KeyValuePair<IntPtr, RECT>(c, r));
+        }
+        if (rebar == IntPtr.Zero || notify == IntPtr.Zero) return; // bukan taskbar Windows 10
+
+        // urutan kiri→kanan: tombol Start selalu pertama, sisanya sesuai posisi sekarang
+        group.Sort((a, b) =>
+        {
+            bool sa = Cls(a.Key) == "Start", sb = Cls(b.Key) == "Start";
+            if (sa != sb) return sa ? -1 : 1;
+            return a.Value.left.CompareTo(b.Value.left);
+        });
+
+        int x = L;
+        foreach (var kv in group)
+        {
+            Move(kv.Key, tr, x, kv.Value);
+            x += kv.Value.right - kv.Value.left;
+        }
+        RECT nr; GetWindowRect(notify, out nr);
+        int nw = nr.right - nr.left;
+        int nx = W - R - nw;
+        RECT rr; GetWindowRect(rebar, out rr);
+        rr.right = rr.left + Math.Max(0, nx - x);
+        Move(rebar, tr, x, rr);
+        Move(notify, tr, nx, nr);
+    }
+
+    // x relatif ke kiri taskbar; lebar diambil dari r, tinggi & y dipertahankan
+    static void Move(IntPtr h, RECT tray, int x, RECT r)
+    {
+        int w = r.right - r.left;
+        RECT now; GetWindowRect(h, out now);
+        if (now.left - tray.left == x && now.right - now.left == w) return;
+        SetWindowPos(h, IntPtr.Zero, x, r.top - tray.top, w, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+
 // ---------------------------------------------------------------- pengaturan
 class Settings : Form
 {
@@ -541,6 +671,10 @@ class Settings : Form
             row++;
         }
 
+        var shift = new CheckBox { Text = T.S("Also shift the taskbar contents (Start, app icons, clock)", "Geser juga isi taskbar (Start, ikon aplikasi, jam)"), AutoSize = true, Checked = app.ShiftTaskbar, Margin = new Padding(3, 10, 3, 0) };
+        shift.CheckedChanged += delegate { app.SetShiftTaskbar(shift.Checked); };
+        t.Controls.Add(shift, 0, row); t.SetColumnSpan(shift, 3); row++;
+
         var auto = new CheckBox { Text = T.S("Start with Windows", "Jalan otomatis saat Windows nyala"), AutoSize = true, Checked = Setup.GetAutoStart(), Margin = new Padding(3, 10, 3, 3) };
         auto.CheckedChanged += delegate { Setup.SetAutoStart(auto.Checked); };
         VisibleChanged += delegate { if (Visible) auto.Checked = Setup.GetAutoStart(); };
@@ -572,6 +706,8 @@ class Settings : Form
 class App : ApplicationContext
 {
     public readonly int[] Sizes = new int[4];
+    public bool ShiftTaskbar = true;
+    TaskbarShifter shifter;
     readonly Bar[] bars = new Bar[4];
     readonly NotifyIcon tray;
     readonly Settings settings;
@@ -596,6 +732,10 @@ class App : ApplicationContext
         bool firstRun = !File.Exists(cfgPath);
         Load();
         for (int e = 0; e < 4; e++) { bars[e] = new Bar(e); bars[e].SetSize(Sizes[e]); }
+        var invoker = new Control();
+        var forceHandle = invoker.Handle;
+        shifter = new TaskbarShifter(invoker);
+        UpdateTaskbar();
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(T.S("Settings...", "Pengaturan..."), null, delegate { ShowSettings(); });
@@ -625,12 +765,17 @@ class App : ApplicationContext
         Sizes[edge] = s;
         bars[edge].SetSize(s);
         Save();
+        UpdateTaskbar();
     }
+
+    public void SetShiftTaskbar(bool on) { ShiftTaskbar = on; Save(); UpdateTaskbar(); }
+    void UpdateTaskbar() { shifter.Update(Sizes[Native.LEFT], Sizes[Native.RIGHT], ShiftTaskbar); }
 
     public void SetColor(Color c) { foreach (var b in bars) b.BackColor = c; }
 
     public void Quit()
     {
+        shifter.Update(0, 0, false); // kembalikan susunan taskbar
         foreach (var b in bars) { b.Unregister(); b.Close(); }
         tray.Visible = false;
         msgWin.DestroyHandle();
@@ -650,6 +795,7 @@ class App : ApplicationContext
             {
                 var p = line.Split('=');
                 if (p.Length != 2) continue;
+                if (p[0].Trim().ToLower() == "taskbar") { ShiftTaskbar = p[1].Trim() != "0"; continue; }
                 int i = Array.IndexOf(keys, p[0].Trim().ToLower()), v;
                 if (i >= 0 && int.TryParse(p[1].Trim(), out v)) Sizes[i] = Math.Max(0, v);
             }
@@ -662,7 +808,8 @@ class App : ApplicationContext
         try
         {
             File.WriteAllText(cfgPath, "kiri=" + Sizes[Native.LEFT] + "\r\nkanan=" + Sizes[Native.RIGHT] +
-                "\r\natas=" + Sizes[Native.TOP] + "\r\nbawah=" + Sizes[Native.BOTTOM] + "\r\n");
+                "\r\natas=" + Sizes[Native.TOP] + "\r\nbawah=" + Sizes[Native.BOTTOM] +
+                "\r\ntaskbar=" + (ShiftTaskbar ? 1 : 0) + "\r\n");
         }
         catch { }
     }
