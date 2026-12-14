@@ -23,13 +23,13 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Sandy Mind")]
 [assembly: AssemblyProduct("LayarKiri")]
 [assembly: AssemblyCopyright("© 2026 Sandy Mind")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 static class Info
 {
     public const string App = "LayarKiri";
-    public const string Version = "1.2.0";
+    public const string Version = "1.2.1";
     public const string Repo = "https://github.com/sandymind/layarkiri/";
     public const string ReleasesApi = "https://api.github.com/repos/sandymind/layarkiri/releases/latest";
     public const string Website = "http://sandymind.my.id/";
@@ -484,6 +484,12 @@ class Bar : Form
         }
     }
 
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    public void RaiseTopmost()
+    {
+        if (Visible) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10); // TOPMOST, NOSIZE|NOMOVE|NOACTIVATE
+    }
+
     public void Unregister()
     {
         if (!registered) return;
@@ -648,6 +654,7 @@ class FullscreenFixer
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int idx);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     const uint EVENT_SYSTEM_FOREGROUND = 3, EVENT_OBJECT_LOCATIONCHANGE = 0x800B, WINEVENT_SKIPOWNPROCESS = 2, GA_ROOT = 2;
     const int GWL_STYLE = -16, WS_CAPTION = 0xC00000, WS_CHILD = 0x40000000;
     const uint SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200;
@@ -659,16 +666,47 @@ class FullscreenFixer
     readonly Dictionary<IntPtr, List<DateTime>> tries = new Dictionary<IntPtr, List<DateTime>>();
     readonly HashSet<IntPtr> givenUp = new HashSet<IntPtr>();
     readonly HashSet<IntPtr> queued = new HashSet<IntPtr>();
+    // Jendela yang sudah dikecilkan tidak lagi menutupi seluruh monitor, jadi Windows menampilkan taskbar
+    // di atasnya. MarkFullscreenWindow membuat taskbar tetap turun ke belakang saat jendela itu aktif.
+    readonly HashSet<IntPtr> managed = new HashSet<IntPtr>();
+    readonly Action raiseBars;
     IntPtr hookFg, hookLoc;
     Rectangle safe;
     bool active;
 
-    public FullscreenFixer(Control invoker)
+    public FullscreenFixer(Control invoker, Action raiseBars)
     {
         this.invoker = invoker;
+        this.raiseBars = raiseBars;
         proc = OnEvent;
-        timer.Tick += delegate { Check(GetForegroundWindow()); };
+        timer.Tick += delegate { managed.RemoveWhere(h => !IsWindow(h)); Check(GetForegroundWindow()); };
     }
+
+    [ComImport, Guid("602D4995-B13A-429b-A66E-1935E44F4317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ITaskbarList2
+    {
+        void HrInit(); void AddTab(IntPtr h); void DeleteTab(IntPtr h); void ActivateTab(IntPtr h); void SetActiveAlt(IntPtr h);
+        void MarkFullscreenWindow(IntPtr h, [MarshalAs(UnmanagedType.Bool)] bool full);
+    }
+    ITaskbarList2 taskbarList;
+
+    // Beri tahu taskbar bahwa jendela ini fullscreen, supaya taskbar turun ke belakang saat jendela itu aktif.
+    void Mark(IntPtr h, bool full)
+    {
+        try
+        {
+            if (taskbarList == null)
+            {
+                taskbarList = (ITaskbarList2)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090")));
+                taskbarList.HrInit();
+            }
+            if (!full && !IsWindow(h)) return;
+            taskbarList.MarkFullscreenWindow(h, full);
+        }
+        catch { taskbarList = null; }
+    }
+
+    void Unmark(IntPtr h) { managed.Remove(h); Mark(h, false); }
 
     public void Update(int[] sizes, bool on)
     {
@@ -683,6 +721,7 @@ class FullscreenFixer
         }
         else if (!want && active)
         {
+            foreach (var h in new List<IntPtr>(managed)) Unmark(h);
             UnhookWinEvent(hookFg); UnhookWinEvent(hookLoc);
             hookFg = hookLoc = IntPtr.Zero;
             timer.Stop();
@@ -696,7 +735,11 @@ class FullscreenFixer
         if (idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero) return;
         if (queued.Contains(hwnd)) return;
         queued.Add(hwnd);
-        invoker.BeginInvoke((MethodInvoker)delegate { queued.Remove(hwnd); Check(hwnd); });
+        invoker.BeginInvoke((MethodInvoker)delegate
+        {
+            queued.Remove(hwnd);
+            try { Check(hwnd); } catch { }
+        });
     }
 
     void Check(IntPtr hwnd)
@@ -706,6 +749,11 @@ class FullscreenFixer
         RECT r;
         if (!GetWindowRect(hwnd, out r)) return;
         var b = Screen.PrimaryScreen.Bounds;
+        if (managed.Contains(hwnd))
+        {
+            if (r.left == safe.Left && r.top == safe.Top && r.right == safe.Right && r.bottom == safe.Bottom) return; // masih fullscreen versi kecil
+            Unmark(hwnd); // keluar dari fullscreen (atau ukurannya dipaksa balik)
+        }
         bool full = r.left <= b.Left && r.top <= b.Top && r.right >= b.Right && r.bottom >= b.Bottom;
         if (!full) { givenUp.Remove(hwnd); tries.Remove(hwnd); return; }
         if (givenUp.Contains(hwnd)) return;
@@ -722,6 +770,9 @@ class FullscreenFixer
         list.Add(now);
         if (list.Count > 5) { givenUp.Add(hwnd); return; } // aplikasi terus memaksa: jangan berebut
         SetWindowPos(hwnd, IntPtr.Zero, safe.Left, safe.Top, safe.Width, safe.Height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        managed.Add(hwnd);
+        Mark(hwnd, true);
+        raiseBars(); // strip hitam tetap di atas jendela itu
     }
 }
 
@@ -836,7 +887,7 @@ class App : ApplicationContext
         var invoker = new Control();
         var forceHandle = invoker.Handle;
         shifter = new TaskbarShifter(invoker);
-        fixer = new FullscreenFixer(invoker);
+        fixer = new FullscreenFixer(invoker, delegate { foreach (var b in bars) b.RaiseTopmost(); });
         UpdateTaskbar();
 
         var menu = new ContextMenuStrip();
@@ -953,6 +1004,7 @@ class App : ApplicationContext
                 Native.PostMessage(Native.FindWindow(null, Native.MsgWindowTitle), Native.ShowSettingsMsg, IntPtr.Zero, IntPtr.Zero);
                 return;
             }
+            Application.ThreadException += delegate { }; // jangan sampai error kecil menutup LayarKiri
             Application.Run(new App(a.Contains("--first-run") || !a.Contains("--background")));
         }
     }
