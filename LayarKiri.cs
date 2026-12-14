@@ -23,13 +23,13 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Sandy Mind")]
 [assembly: AssemblyProduct("LayarKiri")]
 [assembly: AssemblyCopyright("© 2026 Sandy Mind")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 static class Info
 {
     public const string App = "LayarKiri";
-    public const string Version = "1.2.2";
+    public const string Version = "1.3.0";
     public const string Repo = "https://github.com/sandymind/layarkiri/";
     public const string ReleasesApi = "https://api.github.com/repos/sandymind/layarkiri/releases/latest";
     public const string Website = "http://sandymind.my.id/";
@@ -470,7 +470,11 @@ class Bar : Form
         Native.SHAppBarMessage(Native.ABM_QUERYPOS, ref d);
         Clip(ref d.rc, Rectangle.FromLTRB(d.rc.left, d.rc.top, d.rc.right, d.rc.bottom));
         Native.SHAppBarMessage(Native.ABM_SETPOS, ref d);
-        Bounds = Rectangle.FromLTRB(d.rc.left, d.rc.top, d.rc.right, d.rc.bottom);
+        var r = Rectangle.FromLTRB(d.rc.left, d.rc.top, d.rc.right, d.rc.bottom);
+        // Strip kiri/kanan dibuat setinggi layar penuh: area kerja berhenti di atas taskbar, tapi bagian layar
+        // yang rusak juga ada di pojok taskbar dan di bawah aplikasi fullscreen (misalnya tombol play YouTube).
+        if (edge == Native.LEFT || edge == Native.RIGHT) r = Rectangle.FromLTRB(r.Left, b.Top, r.Right, b.Bottom);
+        Bounds = r;
     }
 
     void Clip(ref Native.RECT r, Rectangle b)
@@ -688,6 +692,7 @@ class FullscreenFixer
             givenUp.RemoveWhere(h => !IsWindow(h));
             foreach (var h in new List<IntPtr>(tries.Keys)) if (!IsWindow(h)) tries.Remove(h);
             Check(GetForegroundWindow());
+            raiseBars(); // taskbar juga topmost; jaga strip tetap di atasnya
         };
     }
 
@@ -868,7 +873,7 @@ class Settings : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); owner.SetColor(Color.Black); } // tombol X
+        if (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None) { e.Cancel = true; Hide(); owner.SetColor(Color.Black); } // tombol X atau WM_CLOSE
         base.OnFormClosing(e);
     }
 }

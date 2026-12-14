@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "LayarKiri for Chrome",
+  "version": "1.0.0",
+  "description": "Keeps fullscreen videos (YouTube and others) inside the safe area next to LayarKiri's black strips.",
+  "icons": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" },
+  "permissions": ["storage"],
+  "action": { "default_popup": "popup.html", "default_title": "LayarKiri" },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }
+  ],
+  "homepage_url": "https://github.com/sandymind/layarkiri"
+}

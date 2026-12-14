@@ -7,7 +7,8 @@ if not exist dist mkdir dist
   -resource:sandymind-logo.png,sandymind-logo.png ^
   -r:System.Web.Extensions.dll -r:Microsoft.CSharp.dll -r:System.Core.dll ^
   LayarKiri.cs || goto :err
-echo Selesai: %~dp0dist\LayarKiri.exe
+powershell -NoProfile -Command "Compress-Archive -Force -Path chrome-extension\* -DestinationPath dist\LayarKiri-Chrome-Extension.zip" || goto :err
+echo Selesai: %~dp0dist\LayarKiri.exe + dist\LayarKiri-Chrome-Extension.zip
 exit /b 0
 :err
 echo Build gagal.

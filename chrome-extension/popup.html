@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 13px "Segoe UI", sans-serif; margin: 0; padding: 14px 16px; width: 250px; background: #1f1f24; color: #eee; }
+  h1 { font-size: 15px; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
+  h1 img { width: 22px; height: 22px; }
+  p { margin: 0 0 12px; color: #aaa; line-height: 1.4; }
+  label.row { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; }
+  input[type=number] { width: 70px; background: #2c2c33; color: #fff; border: 1px solid #444; border-radius: 4px; padding: 3px 6px; }
+  .on { margin: 10px 0 4px; display: flex; gap: 6px; align-items: center; }
+  #saved { color: #7c7; height: 16px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1><img src="icon48.png" alt="">LayarKiri</h1>
+  <p id="intro"></p>
+  <label class="row"><span id="lLeft"></span><input type="number" id="left" min="0" max="2000"></label>
+  <label class="row"><span id="lRight"></span><input type="number" id="right" min="0" max="2000"></label>
+  <label class="row"><span id="lTop"></span><input type="number" id="top" min="0" max="2000"></label>
+  <label class="row"><span id="lBottom"></span><input type="number" id="bottom" min="0" max="2000"></label>
+  <label class="on"><input type="checkbox" id="on"><span id="lOn"></span></label>
+  <div id="saved"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
