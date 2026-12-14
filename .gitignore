@@ -1,0 +1,4 @@
+dist/
+*.exe
+LayarKiri.txt
+__pycache__/
