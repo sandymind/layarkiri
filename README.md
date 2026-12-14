@@ -26,7 +26,7 @@ Requires Windows 10 or 11 (uses the .NET Framework 4 that ships with Windows).
 
 ## Limitations
 - The taskbar contents (Start, search, app icons, clock) shift away from a covered left or right side. This works with the Windows 10 taskbar at the bottom or top; the Windows 11 taskbar and vertical taskbars are not shifted.
-- Apps in true fullscreen (games, fullscreen video, slideshows) still use the whole screen, including the damaged part.
+- Fullscreen apps that accept being resized (for example VLC, borderless games) are shrunk into the safe area. Chrome and Edge fullscreen (F11, YouTube fullscreen) and exclusive-fullscreen games force themselves back to the whole screen and cannot be shrunk.
 - If the lines stay visible even on a black area, those pixels are broken in hardware and no software can hide them.
 
 ## Build

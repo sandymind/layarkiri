@@ -23,13 +23,13 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Sandy Mind")]
 [assembly: AssemblyProduct("LayarKiri")]
 [assembly: AssemblyCopyright("© 2026 Sandy Mind")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 static class Info
 {
     public const string App = "LayarKiri";
-    public const string Version = "1.1.0";
+    public const string Version = "1.2.0";
     public const string Repo = "https://github.com/sandymind/layarkiri/";
     public const string ReleasesApi = "https://api.github.com/repos/sandymind/layarkiri/releases/latest";
     public const string Website = "http://sandymind.my.id/";
@@ -629,6 +629,102 @@ class TaskbarShifter
     }
 }
 
+// ---------------------------------------------------------------- aplikasi fullscreen
+// Aplikasi fullscreen (video di browser, F11, VLC, slideshow, game borderless) mengabaikan area kerja dan
+// menutup seluruh monitor. Jendela tanpa bingkai yang menutupi seluruh monitor utama dikecilkan ke area
+// yang aman. Kalau aplikasinya terus memaksa balik (>5x dalam 3 detik), jendela itu dibiarkan.
+// Game "exclusive fullscreen" tidak bisa diatur dari luar.
+class FullscreenFixer
+{
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
+    delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int idx);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    const uint EVENT_SYSTEM_FOREGROUND = 3, EVENT_OBJECT_LOCATIONCHANGE = 0x800B, WINEVENT_SKIPOWNPROCESS = 2, GA_ROOT = 2;
+    const int GWL_STYLE = -16, WS_CAPTION = 0xC00000, WS_CHILD = 0x40000000;
+    const uint SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200;
+    static readonly string[] Skip = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "ApplicationFrameInputSinkWindow" };
+
+    readonly Control invoker;
+    readonly WinEventProc proc;
+    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1000 };
+    readonly Dictionary<IntPtr, List<DateTime>> tries = new Dictionary<IntPtr, List<DateTime>>();
+    readonly HashSet<IntPtr> givenUp = new HashSet<IntPtr>();
+    readonly HashSet<IntPtr> queued = new HashSet<IntPtr>();
+    IntPtr hookFg, hookLoc;
+    Rectangle safe;
+    bool active;
+
+    public FullscreenFixer(Control invoker)
+    {
+        this.invoker = invoker;
+        proc = OnEvent;
+        timer.Tick += delegate { Check(GetForegroundWindow()); };
+    }
+
+    public void Update(int[] sizes, bool on)
+    {
+        var b = Screen.PrimaryScreen.Bounds;
+        safe = Rectangle.FromLTRB(b.Left + sizes[Native.LEFT], b.Top + sizes[Native.TOP], b.Right - sizes[Native.RIGHT], b.Bottom - sizes[Native.BOTTOM]);
+        bool want = on && safe != b && safe.Width > 0 && safe.Height > 0;
+        if (want && !active)
+        {
+            hookFg = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, proc, 0, 0, WINEVENT_SKIPOWNPROCESS);
+            hookLoc = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero, proc, 0, 0, WINEVENT_SKIPOWNPROCESS);
+            timer.Start();
+        }
+        else if (!want && active)
+        {
+            UnhookWinEvent(hookFg); UnhookWinEvent(hookLoc);
+            hookFg = hookLoc = IntPtr.Zero;
+            timer.Stop();
+        }
+        active = want;
+        if (active) Check(GetForegroundWindow());
+    }
+
+    void OnEvent(IntPtr h, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+    {
+        if (idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero) return;
+        if (queued.Contains(hwnd)) return;
+        queued.Add(hwnd);
+        invoker.BeginInvoke((MethodInvoker)delegate { queued.Remove(hwnd); Check(hwnd); });
+    }
+
+    void Check(IntPtr hwnd)
+    {
+        if (!active || hwnd == IntPtr.Zero || GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return;
+        RECT r;
+        if (!GetWindowRect(hwnd, out r)) return;
+        var b = Screen.PrimaryScreen.Bounds;
+        bool full = r.left <= b.Left && r.top <= b.Top && r.right >= b.Right && r.bottom >= b.Bottom;
+        if (!full) { givenUp.Remove(hwnd); tries.Remove(hwnd); return; }
+        if (givenUp.Contains(hwnd)) return;
+        int style = GetWindowLong(hwnd, GWL_STYLE);
+        if ((style & WS_CAPTION) == WS_CAPTION || (style & WS_CHILD) != 0) return;
+        var sb = new System.Text.StringBuilder(64);
+        GetClassName(hwnd, sb, 64);
+        if (Array.IndexOf(Skip, sb.ToString()) >= 0) return;
+
+        List<DateTime> list;
+        if (!tries.TryGetValue(hwnd, out list)) tries[hwnd] = list = new List<DateTime>();
+        var now = DateTime.Now;
+        list.RemoveAll(t => (now - t).TotalSeconds > 3);
+        list.Add(now);
+        if (list.Count > 5) { givenUp.Add(hwnd); return; } // aplikasi terus memaksa: jangan berebut
+        SetWindowPos(hwnd, IntPtr.Zero, safe.Left, safe.Top, safe.Width, safe.Height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+
 // ---------------------------------------------------------------- pengaturan
 class Settings : Form
 {
@@ -675,6 +771,10 @@ class Settings : Form
         shift.CheckedChanged += delegate { app.SetShiftTaskbar(shift.Checked); };
         t.Controls.Add(shift, 0, row); t.SetColumnSpan(shift, 3); row++;
 
+        var fs = new CheckBox { Text = T.S("Also shrink fullscreen apps (video, browser F11, slideshows)", "Kecilkan juga aplikasi fullscreen (video, browser F11, slideshow)"), AutoSize = true, Checked = app.FixFullscreen, Margin = new Padding(3, 6, 3, 0) };
+        fs.CheckedChanged += delegate { app.SetFixFullscreen(fs.Checked); };
+        t.Controls.Add(fs, 0, row); t.SetColumnSpan(fs, 3); row++;
+
         var auto = new CheckBox { Text = T.S("Start with Windows", "Jalan otomatis saat Windows nyala"), AutoSize = true, Checked = Setup.GetAutoStart(), Margin = new Padding(3, 10, 3, 3) };
         auto.CheckedChanged += delegate { Setup.SetAutoStart(auto.Checked); };
         VisibleChanged += delegate { if (Visible) auto.Checked = Setup.GetAutoStart(); };
@@ -706,8 +806,9 @@ class Settings : Form
 class App : ApplicationContext
 {
     public readonly int[] Sizes = new int[4];
-    public bool ShiftTaskbar = true;
+    public bool ShiftTaskbar = true, FixFullscreen = true;
     TaskbarShifter shifter;
+    FullscreenFixer fixer;
     readonly Bar[] bars = new Bar[4];
     readonly NotifyIcon tray;
     readonly Settings settings;
@@ -735,6 +836,7 @@ class App : ApplicationContext
         var invoker = new Control();
         var forceHandle = invoker.Handle;
         shifter = new TaskbarShifter(invoker);
+        fixer = new FullscreenFixer(invoker);
         UpdateTaskbar();
 
         var menu = new ContextMenuStrip();
@@ -747,7 +849,7 @@ class App : ApplicationContext
 
         settings = new Settings(this);
         msgWin = new MsgWindow(this);
-        SystemEvents.DisplaySettingsChanged += delegate { foreach (var b in bars) b.Place(); };
+        SystemEvents.DisplaySettingsChanged += delegate { foreach (var b in bars) b.Place(); UpdateTaskbar(); };
         if (firstRun) Save();
         if (firstRun || showSettings) ShowSettings();
     }
@@ -769,13 +871,19 @@ class App : ApplicationContext
     }
 
     public void SetShiftTaskbar(bool on) { ShiftTaskbar = on; Save(); UpdateTaskbar(); }
-    void UpdateTaskbar() { shifter.Update(Sizes[Native.LEFT], Sizes[Native.RIGHT], ShiftTaskbar); }
+    public void SetFixFullscreen(bool on) { FixFullscreen = on; Save(); UpdateTaskbar(); }
+    void UpdateTaskbar()
+    {
+        shifter.Update(Sizes[Native.LEFT], Sizes[Native.RIGHT], ShiftTaskbar);
+        fixer.Update(Sizes, FixFullscreen);
+    }
 
     public void SetColor(Color c) { foreach (var b in bars) b.BackColor = c; }
 
     public void Quit()
     {
         shifter.Update(0, 0, false); // kembalikan susunan taskbar
+        fixer.Update(Sizes, false);
         foreach (var b in bars) { b.Unregister(); b.Close(); }
         tray.Visible = false;
         msgWin.DestroyHandle();
@@ -796,6 +904,7 @@ class App : ApplicationContext
                 var p = line.Split('=');
                 if (p.Length != 2) continue;
                 if (p[0].Trim().ToLower() == "taskbar") { ShiftTaskbar = p[1].Trim() != "0"; continue; }
+                if (p[0].Trim().ToLower() == "fullscreen") { FixFullscreen = p[1].Trim() != "0"; continue; }
                 int i = Array.IndexOf(keys, p[0].Trim().ToLower()), v;
                 if (i >= 0 && int.TryParse(p[1].Trim(), out v)) Sizes[i] = Math.Max(0, v);
             }
@@ -809,7 +918,7 @@ class App : ApplicationContext
         {
             File.WriteAllText(cfgPath, "kiri=" + Sizes[Native.LEFT] + "\r\nkanan=" + Sizes[Native.RIGHT] +
                 "\r\natas=" + Sizes[Native.TOP] + "\r\nbawah=" + Sizes[Native.BOTTOM] +
-                "\r\ntaskbar=" + (ShiftTaskbar ? 1 : 0) + "\r\n");
+                "\r\ntaskbar=" + (ShiftTaskbar ? 1 : 0) + "\r\nfullscreen=" + (FixFullscreen ? 1 : 0) + "\r\n");
         }
         catch { }
     }
