@@ -23,13 +23,13 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Sandy Mind")]
 [assembly: AssemblyProduct("LayarKiri")]
 [assembly: AssemblyCopyright("© 2026 Sandy Mind")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyFileVersion("1.2.2.0")]
 
 static class Info
 {
     public const string App = "LayarKiri";
-    public const string Version = "1.2.1";
+    public const string Version = "1.2.2";
     public const string Repo = "https://github.com/sandymind/layarkiri/";
     public const string ReleasesApi = "https://api.github.com/repos/sandymind/layarkiri/releases/latest";
     public const string Website = "http://sandymind.my.id/";
@@ -669,6 +669,8 @@ class FullscreenFixer
     // Jendela yang sudah dikecilkan tidak lagi menutupi seluruh monitor, jadi Windows menampilkan taskbar
     // di atasnya. MarkFullscreenWindow membuat taskbar tetap turun ke belakang saat jendela itu aktif.
     readonly HashSet<IntPtr> managed = new HashSet<IntPtr>();
+    // Semua jendela yang pernah ditandai fullscreen; ditanda-balik hanya saat jendela itu benar-benar keluar dari fullscreen.
+    readonly HashSet<IntPtr> marked = new HashSet<IntPtr>();
     readonly Action raiseBars;
     IntPtr hookFg, hookLoc;
     Rectangle safe;
@@ -679,7 +681,14 @@ class FullscreenFixer
         this.invoker = invoker;
         this.raiseBars = raiseBars;
         proc = OnEvent;
-        timer.Tick += delegate { managed.RemoveWhere(h => !IsWindow(h)); Check(GetForegroundWindow()); };
+        timer.Tick += delegate
+        {
+            managed.RemoveWhere(h => !IsWindow(h));
+            marked.RemoveWhere(h => !IsWindow(h));
+            givenUp.RemoveWhere(h => !IsWindow(h));
+            foreach (var h in new List<IntPtr>(tries.Keys)) if (!IsWindow(h)) tries.Remove(h);
+            Check(GetForegroundWindow());
+        };
     }
 
     [ComImport, Guid("602D4995-B13A-429b-A66E-1935E44F4317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -706,7 +715,7 @@ class FullscreenFixer
         catch { taskbarList = null; }
     }
 
-    void Unmark(IntPtr h) { managed.Remove(h); Mark(h, false); }
+    void Unmark(IntPtr h) { managed.Remove(h); if (marked.Remove(h)) Mark(h, false); }
 
     public void Update(int[] sizes, bool on)
     {
@@ -721,7 +730,8 @@ class FullscreenFixer
         }
         else if (!want && active)
         {
-            foreach (var h in new List<IntPtr>(managed)) Unmark(h);
+            foreach (var h in new List<IntPtr>(marked)) Unmark(h);
+            givenUp.Clear(); tries.Clear();
             UnhookWinEvent(hookFg); UnhookWinEvent(hookLoc);
             hookFg = hookLoc = IntPtr.Zero;
             timer.Stop();
@@ -749,13 +759,20 @@ class FullscreenFixer
         RECT r;
         if (!GetWindowRect(hwnd, out r)) return;
         var b = Screen.PrimaryScreen.Bounds;
+        bool full = r.left <= b.Left && r.top <= b.Top && r.right >= b.Right && r.bottom >= b.Bottom;
         if (managed.Contains(hwnd))
         {
             if (r.left == safe.Left && r.top == safe.Top && r.right == safe.Right && r.bottom == safe.Bottom) return; // masih fullscreen versi kecil
-            Unmark(hwnd); // keluar dari fullscreen (atau ukurannya dipaksa balik)
+            managed.Remove(hwnd);
+            if (full)
+            {
+                // Aplikasi memaksa ukurannya kembali penuh (Chrome/Edge melakukannya). Jangan berebut, karena itu
+                // membuat taskbar berkedip; biarkan jendela ini fullscreen dan tetap bertanda fullscreen.
+                givenUp.Add(hwnd);
+                return;
+            }
         }
-        bool full = r.left <= b.Left && r.top <= b.Top && r.right >= b.Right && r.bottom >= b.Bottom;
-        if (!full) { givenUp.Remove(hwnd); tries.Remove(hwnd); return; }
+        if (!full) { if (marked.Contains(hwnd)) Unmark(hwnd); tries.Remove(hwnd); return; } // keluar dari fullscreen
         if (givenUp.Contains(hwnd)) return;
         int style = GetWindowLong(hwnd, GWL_STYLE);
         if ((style & WS_CAPTION) == WS_CAPTION || (style & WS_CHILD) != 0) return;
@@ -771,6 +788,7 @@ class FullscreenFixer
         if (list.Count > 5) { givenUp.Add(hwnd); return; } // aplikasi terus memaksa: jangan berebut
         SetWindowPos(hwnd, IntPtr.Zero, safe.Left, safe.Top, safe.Width, safe.Height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         managed.Add(hwnd);
+        marked.Add(hwnd);
         Mark(hwnd, true);
         raiseBars(); // strip hitam tetap di atas jendela itu
     }
@@ -779,8 +797,10 @@ class FullscreenFixer
 // ---------------------------------------------------------------- pengaturan
 class Settings : Form
 {
+    readonly App owner;
     public Settings(App app)
     {
+        owner = app;
         Text = T.S("LayarKiri - cover the damaged part of the screen", "LayarKiri - tutup bagian layar yang rusak");
         Icon = Res.AppIcon;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -848,7 +868,7 @@ class Settings : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+        if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); owner.SetColor(Color.Black); } // tombol X
         base.OnFormClosing(e);
     }
 }
